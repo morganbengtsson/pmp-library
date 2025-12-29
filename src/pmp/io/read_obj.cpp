@@ -4,188 +4,100 @@
 #include "pmp/io/read_obj.h"
 #include "pmp/exceptions.h"
 
-#include <sstream>
+#include <fstream>
 
 namespace pmp {
 
 void read_obj(SurfaceMesh& mesh, const std::filesystem::path& file)
 {
-    std::array<char, 200> s;
-    float x, y, z;
+    std::ifstream in(file, std::ios::in);
+    if (!in.is_open())
+        throw std::runtime_error("Failed to open file: " + file.string());
+
     std::vector<Vertex> vertices;
-    std::vector<TexCoord> all_tex_coords; //individual texture coordinates
-    std::vector<int>
-        halfedge_tex_idx; //texture coordinates sorted for halfedges
-    HalfedgeProperty<TexCoord> tex_coords =
-        mesh.halfedge_property<TexCoord>("h:tex");
+    std::vector<TexCoord> all_tex_coords;
+    std::vector<int> halfedge_tex_idx;
+
+    HalfedgeProperty<TexCoord> tex_coords = mesh.halfedge_property<TexCoord>("h:tex");
     bool with_tex_coord = false;
 
-    // open file (in ASCII mode)
-    FILE* in = fopen(file.string().c_str(), "r");
-    if (!in)
-        throw IOException("Failed to open file: " + file.string());
-
-    // clear line once
-    memset(s.data(), 0, 200);
-
-    // parse line by line (currently only supports vertex positions & faces
-    while (in && !feof(in) && fgets(s.data(), 200, in))
-    {
-        // comment
-        if (s[0] == '#' || isspace(s[0]))
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#' || std::isspace(line[0]))
             continue;
 
-        // vertex
-        else if (strncmp(s.data(), "v ", 2) == 0)
-        {
-            std::istringstream iss(s.data() + 2);
-            iss.imbue(std::locale::classic());
+        std::istringstream iss(line);
+        iss.imbue(std::locale::classic());
 
+        if (line.starts_with("v ")) {
+            float x, y, z;
+            iss.ignore(2); // skip "v "
             if (iss >> x >> y >> z)
-            {
                 mesh.add_vertex(Point(x, y, z));
+        }
+        else if (line.starts_with("vn ")) {
+            float x, y, z;
+            iss.ignore(3); // skip "vn "
+            if (iss >> x >> y >> z) {
+                // normals can be stored here if needed
             }
         }
-
-        // normal
-        else if (strncmp(s.data(), "vn ", 3) == 0)
-        {
-            std::istringstream iss(s.data() + 3);
-            iss.imbue(std::locale::classic());
-
-            if (iss >> x >> y >> z)
-            {
-                // problematic as it can be either a vertex property when interpolated
-                // or a halfedge property for hard edges
-            }
+        else if (line.starts_with("vt ")) {
+            float u, v = 0.f;
+            iss.ignore(3); // skip "vt "
+            if (iss >> u >> v)
+                all_tex_coords.emplace_back(u, v);
         }
-
-        // texture coordinate
-        else if (strncmp(s.data(), "vt ", 3) == 0)
-        {
-            std::istringstream iss(s.data() + 3);
-            iss.imbue(std::locale::classic());
-
-            if (iss >> x >> y >> z)
-            {
-                all_tex_coords.emplace_back(x, y);
-            }
-        }
-
-        // face
-        else if (strncmp(s.data(), "f ", 2) == 0)
-        {
-            int component(0);
-            bool end_of_vertex(false);
-            char *p0, *p1(s.data() + 1);
-
+        else if (line.starts_with("f ")) {
             vertices.clear();
             halfedge_tex_idx.clear();
 
-            // skip white-spaces
-            while (*p1 == ' ')
-                ++p1;
+            std::istringstream face_stream(line.substr(2));
+            std::string vertex_token;
+            while (face_stream >> vertex_token) {
+                std::istringstream vt_split(vertex_token);
+                std::string idx_str;
+                int component = 0;
+                int v_idx = -1, t_idx = -1;
 
-            while (p1)
-            {
-                p0 = p1;
+                while (std::getline(vt_split, idx_str, '/')) {
+                    if (!idx_str.empty()) {
+                        int idx = std::stoi(idx_str);
+                        if (idx < 0)
+                            idx += mesh.n_vertices() + 1;
 
-                // overwrite next separator
-
-                // skip '/', '\n', ' ', '\0', '\r' <-- don't forget Windows
-                while (*p1 != '/' && *p1 != '\r' && *p1 != '\n' && *p1 != ' ' &&
-                       *p1 != '\0')
-                    ++p1;
-
-                // detect end of vertex
-                if (*p1 != '/')
-                {
-                    end_of_vertex = true;
-                }
-
-                // replace separator by '\0'
-                if (*p1 != '\0')
-                {
-                    *p1 = '\0';
-                    p1++; // point to next token
-                }
-
-                // detect end of line and break
-                if (*p1 == '\0' || *p1 == '\n')
-                {
-                    p1 = nullptr;
-                }
-
-                // read next vertex component
-                if (*p0 != '\0')
-                {
-                    switch (component)
-                    {
-                        case 0: // vertex
-                        {
-                            int idx = atoi(p0);
-                            if (idx < 0)
-                                idx = mesh.n_vertices() + idx + 1;
-                            vertices.emplace_back(idx - 1);
-                            break;
-                        }
-                        case 1: // texture coord
-                        {
-                            const int idx = atoi(p0) - 1;
-                            halfedge_tex_idx.push_back(idx);
-                            with_tex_coord = true;
-                            break;
-                        }
-                        case 2: // normal
-                            break;
+                        if (component == 0) v_idx = idx - 1;
+                        else if (component == 1) t_idx = idx - 1;
                     }
+                    ++component;
                 }
 
-                ++component;
-
-                if (end_of_vertex)
-                {
-                    component = 0;
-                    end_of_vertex = false;
+                if (v_idx != -1) vertices.emplace_back(v_idx);
+                if (t_idx != -1) {
+                    halfedge_tex_idx.push_back(t_idx);
+                    with_tex_coord = true;
                 }
             }
 
-            Face f;
-            try
-            {
-                f = mesh.add_face(vertices);
-            }
-            catch (const TopologyException& e)
-            {
-                std::cerr << e.what();
-            }
-
-            // add texture coordinates
-            if (with_tex_coord && f.is_valid())
-            {
-                auto h_fit = mesh.halfedges(f);
-                auto h_end = h_fit;
-                unsigned v_idx = 0;
-                do
-                {
-                    tex_coords[*h_fit] =
-                        all_tex_coords.at(halfedge_tex_idx.at(v_idx));
-                    ++v_idx;
-                    ++h_fit;
-                } while (h_fit != h_end);
+            try {
+                const Face f = mesh.add_face(vertices);
+                if (with_tex_coord && f.is_valid()) {
+                    auto h_fit = mesh.halfedges(f);
+                    auto h_end = h_fit;
+                    unsigned i = 0;
+                    do {
+                        tex_coords[*h_fit] = all_tex_coords.at(halfedge_tex_idx.at(i++));
+                        ++h_fit;
+                    } while (h_fit != h_end);
+                }
+            } catch (const TopologyException& e) {
+                std::cerr << e.what() << '\n';
             }
         }
-        // clear line
-        memset(s.data(), 0, 200);
     }
 
-    // if there are no textures, delete texture property!
     if (!with_tex_coord)
-    {
         mesh.remove_halfedge_property(tex_coords);
-    }
-
-    fclose(in);
 }
 
 } // namespace pmp
