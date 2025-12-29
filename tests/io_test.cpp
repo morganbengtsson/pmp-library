@@ -13,6 +13,19 @@ class IOTest : public SurfaceMeshTest
 {
 };
 
+TEST_F(IOTest, sscanf_is_locale_dependent)
+{
+    const char* old = setlocale(LC_NUMERIC, nullptr);
+    ASSERT_NE(old, nullptr);
+    ASSERT_NE(setlocale(LC_NUMERIC, "pl_PL.UTF-8"), nullptr)
+        << "Comma-decimal locale not available";
+
+    float x = 0.f;
+    std::sscanf("1.23", "%f", &x);
+    EXPECT_EQ(x, 1.23F);
+    setlocale(LC_NUMERIC, old);
+}
+
 TEST_F(IOTest, obj_io)
 {
     add_triangle();
